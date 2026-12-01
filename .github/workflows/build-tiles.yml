@@ -1,0 +1,59 @@
+# OSM の地域データ（Geofabrik）からタイルを作り、Release に置く。
+# region.txt を書き換えて push すると実行される（例：asia/japan/shikoku、asia/japan）。
+name: Build tiles
+on:
+  push:
+    paths: ["region.txt", "scripts/**", ".github/workflows/build-tiles.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-tiles
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          pip install osmium
+      - name: Download OSM extract
+        run: |
+          REGION=$(head -1 region.txt)
+          echo "REGION=$REGION" >> $GITHUB_ENV
+          echo "TAG=tiles-$(echo $REGION | tr / -)-$(date +%Y%m%d)" >> $GITHUB_ENV
+          curl -sSfL -o in.osm.pbf "https://download.geofabrik.de/${REGION}-latest.osm.pbf"
+          ls -la in.osm.pbf
+      - name: Filter to roads, signals and scenery
+        run: |
+          /usr/bin/time -v osmium tags-filter in.osm.pbf \
+            w/highway=footway,path,pedestrian,living_street,residential,unclassified,service,track,cycleway,tertiary,tertiary_link,secondary,secondary_link,primary,primary_link,steps \
+            n/highway=traffic_signals n/crossing=traffic_signals n/natural=tree \
+            w/natural=tree_row,water,wood,coastline,beach w/leisure=park,garden \
+            w/waterway=river,canal,stream w/landuse=forest,grass,recreation_ground \
+            -o filtered.osm.pbf 2>&1 | grep -E "Elapsed|Maximum resident"
+          ls -la filtered.osm.pbf
+          rm in.osm.pbf
+      - name: Build tiles
+        run: |
+          /usr/bin/time -v python3 scripts/build_tiles.py filtered.osm.pbf out --tmp tiles_tmp 2>&1 | tee build.log | grep -E '^\{|Elapsed|Maximum resident'
+          ls -la out
+          df -h . | tail -1
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "$TAG" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" out/* --title "$TAG" \
+            --notes "Running course tiles for ${REGION}. Data © OpenStreetMap contributors (ODbL). Built $(date -u +%FT%TZ)."
+      - name: Check range requests on release assets
+        run: |
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/pack-000.bin"
+          CODE=$(curl -sL -r 100-199 -o part.bin -w '%{http_code}' "$URL")
+          echo "range status=$CODE size=$(stat -c %s part.bin)"
+          T=$(curl -sL -r 0-99999 -o /dev/null -w '%{time_total}' "$URL"); echo "100KB range fetch ${T}s"
+          echo "### $TAG" >> $GITHUB_STEP_SUMMARY
+          grep '^{' build.log >> $GITHUB_STEP_SUMMARY
+          echo "range status=$CODE" >> $GITHUB_STEP_SUMMARY
