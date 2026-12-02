@@ -5,10 +5,12 @@
   index.json.gz                    : タイル → (パック番号, 開始位置, 長さ) の索引
 アプリは索引を取得し、必要なタイルだけを HTTP の Range 指定で読み取る。
 
-タイル（z13 のスリッピータイル）の JSON 形式 v1:
-  {"v":1,"z":13,"x":X,"y":Y,
+タイル（z13 のスリッピータイル）の JSON 形式 v2:
+  {"v":2,"z":13,"x":X,"y":Y,
    "roads":[[wayId,{tags},[[nodeId,latE6,lonE6,signal(0/1)],...]],...],
-   "scenery":[[kind,closed(0/1),[[latE6,lonE6],...]],...]}
+   "names":{"nodeId":"交差点名",...},
+   "scenery":[[kind,closed(0/1),[[latE6,lonE6],...],name],...]}
+  v2 で追加：道の名前（tags の name）、信号の交差点名（names）、景色の地物の名前（scenery の4番目）
   kind: park / water / coast / trees
 道路と景色の判定条件は、アプリの Overpass 問い合わせ（CourseKit/OSM.swift）と合わせている。
 出典: © OpenStreetMap contributors（ODbL）
@@ -32,7 +34,7 @@ RUNNABLE = {
     "footway", "path", "pedestrian", "living_street", "residential", "unclassified", "service", "track",
     "cycleway", "tertiary", "tertiary_link", "secondary", "secondary_link", "primary", "primary_link", "steps",
 }
-KEEP_TAGS = ("highway", "footway", "sidewalk", "sidewalk:both", "sidewalk:width", "sidewalk:both:width",
+KEEP_TAGS = ("highway", "name", "footway", "sidewalk", "sidewalk:both", "sidewalk:width", "sidewalk:both:width",
              "sidewalk:left:width", "sidewalk:right:width", "width", "lanes", "maxspeed", "bridge", "tunnel")
 PACK_LIMIT = 1_900_000_000
 SCENERY_CLIP_M = 200  # 大きな地物は、タイルの外側 200m までの点だけを残す
@@ -85,15 +87,19 @@ class Handler(osmium.SimpleHandler):
         super().__init__()
         self.w = writer
         self.signals: set[int] = set()
+        self.names: dict[int, str] = {}
         self.count = defaultdict(int)
 
     def node(self, n):
         t = n.tags
         if t.get("highway") == "traffic_signals" or t.get("crossing") == "traffic_signals":
             self.signals.add(n.id); self.count["signals"] += 1
+            name = t.get("name")
+            if name:
+                self.names[n.id] = name; self.count["signal_names"] += 1
         if t.get("natural") == "tree" and n.location.valid():
             lat, lon = n.location.lat, n.location.lon
-            self.w.add(tile_of(lat, lon), json.dumps(["s", "trees", 0, [[round(lat * 1e6), round(lon * 1e6)]]]))
+            self.w.add(tile_of(lat, lon), json.dumps(["s", "trees", 0, [[round(lat * 1e6), round(lon * 1e6)]], None]))
             self.count["trees"] += 1
 
     def way(self, w):
@@ -108,7 +114,8 @@ class Handler(osmium.SimpleHandler):
         if hw in RUNNABLE and t.get("access") not in ("private", "no") and t.get("foot") != "no":
             tags = {k: t.get(k) for k in KEEP_TAGS if t.get(k) is not None}
             coords = [[ref, round(lat * 1e6), round(lon * 1e6), 1 if ref in self.signals else 0] for ref, lat, lon in pts]
-            line = json.dumps(["r", w.id, tags, coords], ensure_ascii=False, separators=(",", ":"))
+            names = {str(ref): self.names[ref] for ref, _, _ in pts if ref in self.names}
+            line = json.dumps(["r", w.id, tags, coords, names], ensure_ascii=False, separators=(",", ":"))
             for tile in {tile_of(lat, lon) for _, lat, lon in pts}:
                 self.w.add(tile, line)
             self.count["roads"] += 1
@@ -128,8 +135,8 @@ class Handler(osmium.SimpleHandler):
                     if len(keep) < 2:
                         continue
                 c = 1 if small and closed else 0
-                self.w.add(tile, json.dumps(["s", kind, c, [[round(la * 1e6), round(lo * 1e6)] for _, la, lo in keep]],
-                                            separators=(",", ":")))
+                self.w.add(tile, json.dumps(["s", kind, c, [[round(la * 1e6), round(lo * 1e6)] for _, la, lo in keep],
+                                             t.get("name")], ensure_ascii=False, separators=(",", ":")))
             self.count[kind] += 1
 
 
@@ -140,18 +147,18 @@ def finalize(tmp: str, out: str):
     total_raw = total_comp = 0
     for name in sorted(os.listdir(tmp)):
         x, y = map(int, name[:-6].split("_"))
-        roads, scenery, seen = [], [], set()
+        roads, scenery, seen, names = [], [], set(), {}
         with open(os.path.join(tmp, name), encoding="utf-8") as f:
             for line in f:
                 rec = json.loads(line)
                 if rec[0] == "r":
                     if rec[1] in seen: continue
-                    seen.add(rec[1]); roads.append(rec[1:])
+                    seen.add(rec[1]); roads.append(rec[1:4]); names.update(rec[4])
                 else:
                     scenery.append(rec[1:])
         if not roads:
             continue  # 道路のないタイルは出さない
-        data = json.dumps({"v": 1, "z": Z, "x": x, "y": y, "roads": roads, "scenery": scenery},
+        data = json.dumps({"v": 2, "z": Z, "x": x, "y": y, "roads": roads, "names": names, "scenery": scenery},
                           ensure_ascii=False, separators=(",", ":")).encode()
         c = zlib.compressobj(9, zlib.DEFLATED, -15)  # raw DEFLATE（iOS の Compression で展開できる形式）
         comp = c.compress(data) + c.flush()
@@ -164,7 +171,7 @@ def finalize(tmp: str, out: str):
         total_raw += len(data); total_comp += len(comp)
     if pack: pack.close()
     with gzip.open(os.path.join(out, "index.json.gz"), "wt", encoding="utf-8") as f:
-        json.dump({"v": 1, "z": Z, "created": time.strftime("%Y-%m-%d"), "packs": packs, "tiles": index}, f,
+        json.dump({"v": 2, "z": Z, "created": time.strftime("%Y-%m-%d"), "packs": packs, "tiles": index}, f,
                   separators=(",", ":"))
     return len(index), total_raw, total_comp, packs
 
