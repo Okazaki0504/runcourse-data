@@ -3,8 +3,10 @@
 name: Build tiles
 on:
   push:
-    paths: ["region.txt", "scripts/**", ".github/workflows/build-tiles.yml"]
+    paths: ["region.txt", "scripts/**"]
   workflow_dispatch:
+  schedule:
+    - cron: "17 18 3 * *"  # 毎月3日 18:17 UTC（日本時間 4日 3:17）に最新の地図データで作り直す
 permissions:
   contents: write
 concurrency:
