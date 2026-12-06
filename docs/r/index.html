@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ランコース提案｜共有されたコース</title>
+<meta property="og:title" content="ランコース提案｜共有されたコース">
+<meta property="og:description" content="曲がり角の少ない周回コースを自動で作るランニングアプリ">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--card:#f3f5f4}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#eee;--card:#1d2321}}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Hiragino Sans",sans-serif}
+header{padding:16px;background:linear-gradient(135deg,#0d99b2,#21b273);color:#fff}
+header h1{margin:0;font-size:1.25em}header p{margin:4px 0 0;opacity:.9;font-size:.9em}
+#map{height:55vh}
+.box{padding:16px;display:grid;gap:10px}
+.stat{background:var(--card);border-radius:14px;padding:12px;font-size:.95em}
+a.btn{display:block;text-align:center;padding:14px;border-radius:14px;color:#fff;text-decoration:none;font-weight:bold}
+.open{background:linear-gradient(135deg,#ff8c33,#f2597f)}.store{background:#1a1a1a}
+@media (prefers-color-scheme:dark){.store{background:#333}}
+small{opacity:.7}
+</style></head><body>
+<header><h1 id="title">共有されたランニングコース</h1><p>ランコース提案で作ったコースです</p></header>
+<div id="map"></div>
+<div class="box">
+  <div class="stat" id="stat">コースを読み込んでいます…</div>
+  <a class="btn open" id="open" href="#">アプリで開いて走る</a>
+  <a class="btn store" href="https://apps.apple.com/jp/app/id6840798512">App Store で「ランコース提案」を入手</a>
+  <small>出発点とゴールの付近は、共有した人のプライバシーのため表示していません。地図：<a href="https://maps.gsi.go.jp/development/ichiran.html">地理院タイル</a>／コース：© OpenStreetMap contributors</small>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+function b64url(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';return atob(s)}
+function decodePolyline(str){let i=0,lat=0,lon=0,out=[];function dec(){let r=0,sh=0,b;do{b=str.charCodeAt(i++)-63;r|=(b&31)<<sh;sh+=5}while(b>=32&&i<=str.length);return (r&1)?~(r>>1):(r>>1)}
+ while(i<str.length){lat+=dec();lon+=dec();out.push([lat/1e5,lon/1e5])}return out}
+function dist(a,b){const R=6371008.8,t=Math.PI/180,dl=(b[0]-a[0])*t,dn=(b[1]-a[1])*t;const h=Math.sin(dl/2)**2+Math.cos(a[0]*t)*Math.cos(b[0]*t)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+const frag=location.hash.slice(1), parts=frag.split('.');
+const map=L.map('map');
+L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',{attribution:'地理院タイル'}).addTo(map);
+try{
+  if(parts[0]!=='v1')throw 0;
+  const pts=decodePolyline(b64url(parts[1]));
+  const title=parts[2]?decodeURIComponent(escape(b64url(parts[2]))):'';
+  const shape=parts[3]==='outback'?'往復コース':'周回コース';
+  if(title){document.getElementById('title').textContent=title}
+  let d=0;for(let k=1;k<pts.length;k++)d+=dist(pts[k-1],pts[k]);
+  document.getElementById('stat').textContent=shape+'・約'+(d/1000+0.4).toFixed(1)+'km';
+  const line=L.polyline(pts,{color:'#0d99b2',weight:6}).addTo(map);map.fitBounds(line.getBounds(),{padding:[20,20]});
+  document.getElementById('open').href='runcourse://route#'+frag;
+}catch(e){document.getElementById('stat').textContent='コースを読み込めませんでした。リンクが途中で切れていないか確認してください。';map.setView([35.68,139.76],12)}
+</script></body></html>
